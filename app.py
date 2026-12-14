@@ -345,6 +345,23 @@ def delete_attente(id_att):
         if str(r.get("id_attente","")) == str(id_att):
             ws.delete_rows(i + 2); break
 
+@gspread_retry()
+def update_attente(id_att, fields: dict):
+    """Met à jour les champs d'un trajet en attente."""
+    ws = get_ws("trajets_attente")
+    if not ws: return
+    data = ws.get_all_records()
+    header = ws.row_values(1)
+    for i, r in enumerate(data):
+        if str(r.get("id_attente","")) == str(id_att):
+            row_num = i + 2
+            for col_name, val in fields.items():
+                if col_name in header:
+                    col_idx = header.index(col_name) + 1
+                    ws.update_cell(row_num, col_idx, val)
+            break
+    st.session_state["last_sync"] = None
+
 def load_sans_livraison():
     ensure_cache()
     return st.session_state.get("cache_sans_livraison", [])
@@ -1179,6 +1196,8 @@ def onglet_dashboard(df):
             with c2:
                 if st.button("\U0001f4c5 Planifier", key=f"plan_att_{id_att}", use_container_width=True, type="primary"):
                     st.session_state[f"open_plan_att_{id_att}"] = True
+                if st.button("\u270f\ufe0f Modifier", key=f"mod_att_{id_att}", use_container_width=True):
+                    st.session_state[f"open_mod_att_{id_att}"] = not st.session_state.get(f"open_mod_att_{id_att}", False)
                 if st.button("\U0001f5d1 Supprimer", key=f"del_att_{id_att}", use_container_width=True):
                     delete_attente(id_att); st.rerun()
             if st.session_state.get(f"open_plan_att_{id_att}", False):
@@ -1196,6 +1215,43 @@ def onglet_dashboard(df):
                         planifier_depuis_attente(id_att, date_liv, p_sem, p_hd, p_hf, p_cam)
                         st.session_state.pop(f"open_plan_att_{id_att}", None)
                         st.success("Trajet planifie !"); st.rerun()
+            if st.session_state.get(f"open_mod_att_{id_att}", False):
+                with st.form(f"form_mod_att_{id_att}", clear_on_submit=False):
+                    st.markdown("**✏️ Modifier ce trajet en attente**")
+                    mc1, mc2 = st.columns(2)
+                    m_type    = mc1.selectbox("Type de trajet", TYPES_TRAJET,
+                                    index=TYPES_TRAJET.index(a.get("type_trajet","Livraison ouvrage")) if a.get("type_trajet") in TYPES_TRAJET else 0,
+                                    key=f"mtype_{id_att}")
+                    m_affaire = mc2.text_input("Affaire / Chantier", value=str(a.get("affaire","")), key=f"maff_{id_att}")
+                    mc3, mc4 = st.columns(2)
+                    m_ouvrage = mc3.text_input("Ouvrage / Description", value=str(a.get("ouvrage","") or a.get("description","")), key=f"mouv_{id_att}")
+                    m_cam     = mc4.selectbox("Véhicule", CAMIONS,
+                                    index=CAMIONS.index(a.get("camion","Camion Denjean")) if a.get("camion") in CAMIONS else 0,
+                                    key=f"mcam_{id_att}")
+                    mc5, mc6 = st.columns(2)
+                    m_ldep    = mc5.selectbox("Lieu de départ", LIEUX_DEPART,
+                                    index=LIEUX_DEPART.index(a.get("lieu_depart","Atelier")) if a.get("lieu_depart") in LIEUX_DEPART else 0,
+                                    key=f"mldep_{id_att}")
+                    m_larr    = mc6.selectbox("Lieu d'arrivée", LIEUX_ARRIVEE,
+                                    index=LIEUX_ARRIVEE.index(a.get("lieu_arrivee","Chantier")) if a.get("lieu_arrivee") in LIEUX_ARRIVEE else 0,
+                                    key=f"mlarr_{id_att}")
+                    m_adresse = st.text_input("Adresse", value=str(a.get("adresse","")), key=f"madr_{id_att}")
+                    mc7, mc8 = st.columns(2)
+                    m_contact = mc7.text_input("Contact sur place", value=str(a.get("contact_nom","")), key=f"mcnt_{id_att}")
+                    m_tel     = mc8.text_input("Téléphone", value=str(a.get("contact_tel","")), key=f"mtel_{id_att}")
+                    m_comment = st.text_area("Commentaire", value=str(a.get("commentaire","")), height=60, key=f"mcom_{id_att}")
+                    if st.form_submit_button("✅ Enregistrer les modifications", type="primary", use_container_width=True):
+                        try:
+                            update_attente(id_att, {
+                                "type_trajet": m_type, "affaire": m_affaire,
+                                "ouvrage": m_ouvrage, "camion": m_cam,
+                                "lieu_depart": m_ldep, "lieu_arrivee": m_larr,
+                                "adresse": m_adresse, "contact_nom": m_contact,
+                                "contact_tel": m_tel, "commentaire": m_comment,
+                            })
+                            st.session_state.pop(f"open_mod_att_{id_att}", None)
+                            st.success("Trajet mis à jour !"); st.rerun()
+                        except Exception as e: st.error(f"Erreur : {e}")
         st.markdown("---"); st.markdown("### \U0001f4c5 Prochains trajets")
     if df_actifs.empty: st.info("Aucun trajet actif pour le moment.")
     else:
@@ -1251,14 +1307,52 @@ def onglet_dashboard(df):
                         with col_menu:
                             id_t=str(row.get("id_trajet",""))
                             with st.popover("\u22ee"):
-                                if st.button("Marquer Livre",key=f"arch_livre_{id_t}",use_container_width=True,type="primary"):
+                                if st.button("\u21ba Remettre au planning",key=f"arch_replan_{id_t}",use_container_width=True,type="primary"):
                                     if ws:
                                         for ri,r in enumerate(all_rows):
-                                            if str(r.get("id_trajet",""))==id_t: do_update_statut(ws,ri,"Livre"); st.success("Mis a jour !"); st.rerun(); break
+                                            if str(r.get("id_trajet",""))==id_t:
+                                                do_update_statut(ws,ri,"Planifie",id_trajet=id_t)
+                                                st.success("Trajet remis au planning !"); st.rerun(); break
+                                if st.button("\u270f\ufe0f Modifier",key=f"arch_mod_{id_t}",use_container_width=True):
+                                    st.session_state[f"open_mod_arch_{id_t}"] = not st.session_state.get(f"open_mod_arch_{id_t}", False)
+                                if st.button("Marquer Livre",key=f"arch_livre_{id_t}",use_container_width=True):
+                                    if ws:
+                                        for ri,r in enumerate(all_rows):
+                                            if str(r.get("id_trajet",""))==id_t: do_update_statut(ws,ri,"Livre",id_trajet=id_t); st.success("Mis a jour !"); st.rerun(); break
                                 if st.button("\U0001f5d1 Supprimer",key=f"arch_del_{id_t}",use_container_width=True):
                                     if ws:
                                         for ri,r in enumerate(all_rows):
-                                            if str(r.get("id_trajet",""))==id_t: do_delete_trajet(ws,ri); st.success("Supprime !"); st.rerun(); break
+                                            if str(r.get("id_trajet",""))==id_t: do_delete_trajet(ws,ri,id_trajet=id_t); st.success("Supprime !"); st.rerun(); break
+                        if st.session_state.get(f"open_mod_arch_{id_t}", False):
+                            id_t2 = id_t
+                            row_d = row
+                            try: date_arch = pd.to_datetime(row_d.get("date_livraison"), errors="coerce").date()
+                            except: date_arch = date.today()
+                            heures_a = heures_list()
+                            hd_a = str(row_d.get("heure_debut","08:00")); hf_a = str(row_d.get("heure_fin","10:00"))
+                            cam_a = str(row_d.get("camion","Camion Denjean")); typ_a = str(row_d.get("type_trajet","Livraison ouvrage"))
+                            stat_a = str(row_d.get("statut","Planifie"))
+                            with st.form(f"form_mod_arch_{id_t2}", clear_on_submit=False):
+                                st.markdown(f"**\u270f\ufe0f Modifier le trajet archivé**")
+                                fa1,fa2 = st.columns(2)
+                                fa_stat = fa1.selectbox("Statut", STATUTS, index=STATUTS.index(stat_a) if stat_a in STATUTS else 0, key=f"fastat_{id_t2}")
+                                fa_type = fa2.selectbox("Type", TYPES_TRAJET, index=TYPES_TRAJET.index(typ_a) if typ_a in TYPES_TRAJET else 0, key=f"fatype_{id_t2}")
+                                fa3,fa4 = st.columns(2)
+                                fa_date = fa3.date_input("Date", value=date_arch, key=f"fadate_{id_t2}")
+                                fa_cam  = fa4.selectbox("Véhicule", CAMIONS, index=CAMIONS.index(cam_a) if cam_a in CAMIONS else 0, key=f"facam_{id_t2}")
+                                fa5,fa6 = st.columns(2)
+                                fa_hd   = fa5.selectbox("Heure début", heures_a, index=heures_a.index(hd_a) if hd_a in heures_a else 0, key=f"fahd_{id_t2}")
+                                fa_hf   = fa6.selectbox("Heure fin",   heures_a, index=heures_a.index(hf_a) if hf_a in heures_a else 4, key=f"fahf_{id_t2}")
+                                fa_desc = st.text_input("Description", value=str(row_d.get("description","") or ""), key=f"fadesc_{id_t2}")
+                                fa_adr  = st.text_input("Adresse", value=str(row_d.get("adresse","") or ""), key=f"faadr_{id_t2}")
+                                fa_com  = st.text_area("Commentaire", value=str(row_d.get("commentaire","") or ""), height=60, key=f"facom_{id_t2}")
+                                if st.form_submit_button("\u2705 Enregistrer", type="primary", use_container_width=True):
+                                    if ws:
+                                        for ri,r in enumerate(all_rows):
+                                            if str(r.get("id_trajet",""))==id_t2:
+                                                do_update_full(ws,ri,fa_stat,fa_date,fa_hd,fa_hf,fa_cam,fa_type,fa_com,fa_desc,fa_adr,id_trajet=id_t2)
+                                                st.session_state.pop(f"open_mod_arch_{id_t2}",None)
+                                                st.success("Archive mis a jour !"); st.rerun(); break
 
 def onglet_ajouter():
     st.markdown("### \u2795 Nouveau trajet")
