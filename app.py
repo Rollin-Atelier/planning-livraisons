@@ -105,6 +105,7 @@ HEADER_LIVRAISONS = ["id_trajet","type_trajet","id_tache","affaire","ouvrage","l
 HEADER_ALERTES = ["id_alerte","chauffeur","date_alerte","heure_debut","heure_fin","type_alerte","message"]
 HEADER_ATTENTE = ["id_attente","type_trajet","affaire","ouvrage","lieu_depart","lieu_arrivee","description","adresse","contact_nom","contact_tel","camion","commentaire","created"]
 HEADER_SANS_LIV = ["id_sl","id_tache","chantier","ouvrage","personne","created"]
+HEADER_EXPEDIES  = ["id_exp","id_tache","chantier","ouvrage","personne","created"]
 
 def _parse_h(h):
     """Parse une heure 'HH:MM' depuis n'importe quel format Sheet."""
@@ -141,7 +142,7 @@ FOURNISSEURS = {
     "RÉCA": {"adresse": "163 Avenue Franklin Roosevelt, 69150 Décines Charpieu", "tel": "04 37 24 10 10"},
     "SOPRANZI GALVA": {"adresse": "5 Rue Eugène Hénaff, 69200 Vénissieux", "tel": "04 72 50 32 28"},
     "SP COATING": {"adresse": "20 Rue Paul et Marc Barbezat, 69150 Décines Charpieu", "tel": "04 78 23 29 79"},
-    "TECH79": {"adresse": "38 B Rue de la Grande Croix, 69770 Villecheneve", "tel": "06 03 15 66 39"},
+    "TECH79": {"adresse": "1940 Route des Essarts, 42360 Essertines-en-Donzy", "tel": "06 03 15 66 39"},
     "TECHNOMAT": {"adresse": "5 Rue de l'Avenir, 69740 Genas", "tel": "04 78 51 71 53"},
     "THIVILLON": {"adresse": "604 Chemin de la Rosette, 69440 Taluyers", "tel": "04 78 48 26 60"},
     "VALLET CINTRAGE": {"adresse": "855 Rue de l'Industrie, 01390 Saint André de Corcy", "tel": "04 72 12 17 17"},
@@ -289,6 +290,9 @@ def _fetch_from_sheets():
     raw_sl = safe_get("sans_livraison")
     st.session_state["cache_sans_livraison"] = raw_sl if raw_sl else []
 
+    raw_exp = safe_get("expedies")
+    st.session_state["cache_expedies"] = raw_exp if raw_exp else []
+
     st.session_state["last_sync"] = datetime.now()
 
 CACHE_VERSION = "v5"
@@ -356,6 +360,31 @@ def save_sans_livraison(id_tache, chantier, ouvrage, personne):
     st.session_state["last_sync"] = None
 
 @gspread_retry()
+
+def load_expedies():
+    ensure_cache()
+    return st.session_state.get("cache_expedies", [])
+
+@gspread_retry()
+def save_expedie(id_tache, chantier, ouvrage, personne):
+    sh = open_sheet()
+    try: ws = sh.worksheet("expedies")
+    except gspread.WorksheetNotFound:
+        ws = sh.add_worksheet("expedies", rows=500, cols=len(HEADER_EXPEDIES))
+        ws.append_row(HEADER_EXPEDIES)
+    ws.append_row([str(uuid.uuid4())[:8], id_tache, chantier, ouvrage, personne, str(date.today())])
+    st.session_state["last_sync"] = None
+
+@gspread_retry()
+def delete_expedie(id_exp):
+    ws = get_ws("expedies")
+    if not ws: return
+    data = ws.get_all_records()
+    for i, r in enumerate(data):
+        if str(r.get("id_exp","")) == str(id_exp):
+            ws.delete_rows(i + 2); break
+    st.session_state["last_sync"] = None
+
 def delete_sans_livraison(id_sl):
     ws = get_ws("sans_livraison")
     if not ws: return
@@ -1038,7 +1067,10 @@ def onglet_dashboard(df):
         # Charger les ids exclus (pas de livraison)
         sl_list = load_sans_livraison()
         ids_sans_liv = {str(r.get("id_tache","")) for r in sl_list if r.get("id_tache")}
-        # Filtrer : exclure ceux marqués "pas de livraison"
+        # Charger les ids expédiés (supprimés de la liste)
+        exp_list = load_expedies()
+        ids_expedies = {str(r.get("id_tache","")) for r in exp_list if r.get("id_tache")}
+        # Filtrer : exclure ceux marqués "pas de livraison" ET ceux expédiés
         def _get_id(t, col):
             """Récupère l'id d'une Series pandas ou d'un dict de façon fiable."""
             if col is None: return ""
@@ -1047,8 +1079,9 @@ def onglet_dashboard(df):
                 return "" if (val is None or (isinstance(val, float) and __import__("math").isnan(val))) else str(val).strip()
             except Exception: return ""
 
-        taches_affichees = [t for t in taches_non_planifiees if _get_id(t, col_id) not in ids_sans_liv]
+        taches_affichees = [t for t in taches_non_planifiees if _get_id(t, col_id) not in ids_sans_liv and _get_id(t, col_id) not in ids_expedies]
         taches_exclues   = [t for t in taches_non_planifiees if _get_id(t, col_id) in ids_sans_liv and _get_id(t, col_id) != ""]
+        taches_exp_list  = [t for t in taches_non_planifiees if _get_id(t, col_id) in ids_expedies and _get_id(t, col_id) != ""]
         nb_att = len(taches_affichees)
         label_exp = f"\U0001f7e2 {nb_att} ouvrage(s) prêts à expédier" if nb_att else "\u2705 Tous les ouvrages ont une livraison planifiée"
         with st.expander(label_exp, expanded=(nb_att > 0)):
@@ -1058,7 +1091,7 @@ def onglet_dashboard(df):
                   affaire=str(t.get("chantier",t.get("affaire",""))); ouvrage=str(t.get("ouvrage",t.get("designation","")))
                   personne=str(t.get("personne","")); id_tache=_get_id(t, col_id)
                   key_suf=f"{affaire}_{ouvrage}_{id_tache}".replace(" ","_")
-                  col_info,col_btn,col_excl=st.columns([7,2,2])
+                  col_info,col_btn,col_excl,col_exp=st.columns([6,2,2,2])
                   with col_info:
                       chantier_label = str(t.get("chantier", t.get("affaire", "")))
                       titre_ouvrage = f"{chantier_label} — {ouvrage}" if chantier_label else ouvrage
@@ -1071,6 +1104,12 @@ def onglet_dashboard(df):
                           try:
                               save_sans_livraison(id_tache, affaire, ouvrage, personne)
                               st.success(f"{ouvrage} exclu de la liste."); st.rerun()
+                          except Exception as e: st.error(f"Erreur : {e}")
+                  with col_exp:
+                      if st.button("\u2705 Expédie",key=f"btn_exp_{key_suf}",use_container_width=True):
+                          try:
+                              save_expedie(id_tache, affaire, ouvrage, personne)
+                              st.success(f"{ouvrage} marqué comme expédié !"); st.rerun()
                           except Exception as e: st.error(f"Erreur : {e}")
                   if st.session_state.get(f"open_form_{key_suf}",False):
                       with st.container(): form_planif_rapide(affaire,ouvrage,id_tache,key_suffix=key_suf)
@@ -1092,6 +1131,22 @@ def onglet_dashboard(df):
                         if st.button("\u21ba Reactiver",key=key_e,use_container_width=True):
                             if id_sl:
                                 try: delete_sans_livraison(id_sl); st.success(f"{ouvrage_e} reactivé !"); st.rerun()
+                                except Exception as e: st.error(f"Erreur : {e}")
+                            else: st.warning("ID introuvable, rafraichis la page.")
+        if taches_exp_list:
+            with st.expander(f"\u2705 {len(taches_exp_list)} ouvrage(s) expédié(s) — archivés"):
+                for t in taches_exp_list:
+                    affaire_x=str(t.get("chantier",t.get("affaire",""))); ouvrage_x=str(t.get("ouvrage",t.get("designation","")))
+                    id_tache_x=_get_id(t, col_id)
+                    id_exp_x = next((str(r.get("id_exp","")) for r in exp_list if str(r.get("id_tache",""))==id_tache_x), None)
+                    key_x=f"reac_exp_{id_tache_x}".replace(" ","_")
+                    titre_x = f"{affaire_x} — {ouvrage_x}" if affaire_x else ouvrage_x
+                    c1x,c2x=st.columns([8,2])
+                    with c1x: st.markdown(f"\U0001f7e2 **{titre_x}**")
+                    with c2x:
+                        if st.button("\u21ba Remettre",key=key_x,use_container_width=True):
+                            if id_exp_x:
+                                try: delete_expedie(id_exp_x); st.success(f"{ouvrage_x} remis dans la liste."); st.rerun()
                                 except Exception as e: st.error(f"Erreur : {e}")
                             else: st.warning("ID introuvable, rafraichis la page.")
     else: st.info("Aucun ouvrage marque Termine dans le planning atelier.")
